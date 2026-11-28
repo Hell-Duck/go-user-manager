@@ -77,3 +77,84 @@ func TestPostgresGetUserNotFound(t *testing.T) {
 		t.Fatalf("Exected user not found, got %v", err)
 	}
 }
+
+func TestPostgresAddUser(t *testing.T) {
+	err := godotenv.Load()
+	if err != nil {
+		t.Fatalf("Invalid load godotenv, err: %v", err)
+	}
+
+	stringConnecting := os.Getenv("DATABASE_URL")
+	db, err := sql.Open("pgx", stringConnecting)
+	if err != nil {
+		t.Fatalf("Invalid open sql, err: %v", err)
+	}
+	defer db.Close()
+
+	store := NewPostgresUserStore(db)
+	user, err := store.AddUser("Test", 25)
+	if err != nil {
+		t.Fatalf("AddUser() unexpected error: %v", err)
+	}
+	defer func() {
+		_, err := db.Exec(
+			"DELETE FROM users WHERE id = $1",
+			user.ID,
+		)
+		if err != nil {
+			t.Errorf("Invalid delete user, err: %v", err)
+		}
+	}()
+
+	if user.Name != "Test" {
+		t.Fatalf("Expected name Test, got %s", user.Name)
+	}
+	if user.Age != 25 {
+		t.Fatalf("Expected age 25, got %d", user.Age)
+	}
+	if user.ID <= 0 {
+		t.Fatalf("Expected id > 0, got %d", user.ID)
+	}
+
+	var name string
+	var age int
+	err = db.QueryRow(
+		"SELECT name, age FROM users WHERE id = $1",
+		user.ID,
+	).Scan(&name, &age)
+	if err != nil {
+		t.Fatalf("Invalid select user, err: %v", err)
+	}
+	if user.Name != name || user.Age != age {
+		t.Fatalf("Expected name Test, age 25, got %s, %d", name, age)
+	}
+
+}
+
+func TestPostgresAddUserInvalidData(t *testing.T) {
+	err := godotenv.Load()
+	if err != nil {
+		t.Fatalf("Invalid load godotenv, err: %v", err)
+	}
+
+	stringConnection := os.Getenv("DATABASE_URL")
+	db, err := sql.Open("pgx", stringConnection)
+	if err != nil {
+		t.Fatalf("Invalid open sql, err: %v", err)
+	}
+	defer db.Close()
+
+	store := NewPostgresUserStore(db)
+	_, err = store.AddUser("", 25)
+	if !errors.Is(err, ErrInvalidName) {
+		t.Errorf("expected ErrInvalidName, got %v", err)
+	}
+	_, err = store.AddUser("Alex", -25)
+	if !errors.Is(err, ErrInvalidAge) {
+		t.Errorf("expected ErrInvalidAge, got %v", err)
+	}
+	_, err = store.AddUser("Alex", 101)
+	if !errors.Is(err, ErrInvalidAge) {
+		t.Errorf("expected ErrInvalidAge, got %v", err)
+	}
+}

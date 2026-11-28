@@ -25,3 +25,23 @@ func (store *PostgresUserStore) GetUser(id int) (User, error) {
 	}
 	return user, nil
 }
+
+func (store *PostgresUserStore) AddUser(name string, age int) (User, error) {
+	if name == "" {
+		return User{}, ErrInvalidName
+	}
+	if age < 18 || age > 100 {
+		return User{}, ErrInvalidAge
+	}
+
+	var user User
+	err := store.db.QueryRow(
+		"INSERT INTO users (name, age) VALUES ($1, $2) RETURNING id, name, age",
+		name,
+		age,
+	).Scan(&user.ID, &user.Name, &user.Age)
+	if err != nil {
+		return User{}, err
+	}
+	return user, nil
+}
