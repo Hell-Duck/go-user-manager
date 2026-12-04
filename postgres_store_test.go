@@ -9,39 +9,64 @@ import (
 	"github.com/joho/godotenv"
 )
 
-func TestPostgresGetUser(t *testing.T) {
+func setupTestStore(t *testing.T) *PostgresUserStore {
+	t.Helper()
+
 	err := godotenv.Load()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Invalid load godotenv, err: %v", err)
 	}
 
 	connectionString := os.Getenv("DATABASE_URL")
 	db, err := sql.Open("pgx", connectionString)
 	if err != nil {
-		t.Fatalf("Invalid open db, err: %v", err)
+		t.Fatalf("failed to open database, err: %v", err)
 	}
-	defer db.Close()
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("failed to close database, err: %v", err)
+		}
+	})
+	err = db.Ping()
+	if err != nil {
+		t.Fatalf("feiled to ping database, err: %v", err)
+	}
+	return NewPostgresUserStore(db)
+}
 
-	var id int
-	err = db.QueryRow(
+func deleteTestUser(t *testing.T, store *PostgresUserStore, id int) {
+	t.Helper()
+
+	_, err := store.db.Exec(
+		"DELETE FROM users WHERE id = $1",
+		id,
+	)
+	if err != nil {
+		t.Errorf("Invalid detete user, err: %v", err)
+	}
+}
+
+func createTestUser(t *testing.T, store *PostgresUserStore, name string, age int) (id int) {
+	t.Helper()
+
+	err := store.db.QueryRow(
 		"INSERT INTO users (name, age) VALUES ($1, $2) RETURNING id",
-		"TestUser",
-		25,
+		name,
+		age,
 	).Scan(&id)
 	if err != nil {
 		t.Fatalf("Invalid created test user, err: %v", err)
 	}
-	defer func() {
-		_, err := db.Exec(
-			"DELETE FROM users WHERE id = $1",
-			id,
-		)
-		if err != nil {
-			t.Errorf("Invalid detete user, err: %v", err)
-		}
-	}()
+	t.Cleanup(func() {
+		deleteTestUser(t, store, id)
+	})
+	return id
+}
 
-	store := NewPostgresUserStore(db)
+func TestPostgresGetUser(t *testing.T) {
+	store := setupTestStore(t)
+	id := createTestUser(t, store, "TestUser", 25)
+
 	user, err := store.GetUser(id)
 	if err != nil {
 		t.Fatalf("Invalid get user, err: %v", err)
@@ -59,52 +84,20 @@ func TestPostgresGetUser(t *testing.T) {
 }
 
 func TestPostgresGetUserNotFound(t *testing.T) {
-	err := godotenv.Load()
-	if err != nil {
-		t.Fatalf("Invalid load godotenv, err: %v", err)
-	}
-
-	stringConection := os.Getenv("DATABASE_URL")
-	db, err := sql.Open("pgx", stringConection)
-	if err != nil {
-		t.Fatalf("Invalid open db, err: %v", err)
-	}
-	defer db.Close()
-
-	store := NewPostgresUserStore(db)
-	_, err = store.GetUser(-1)
+	store := setupTestStore(t)
+	_, err := store.GetUser(-1)
 	if !errors.Is(err, ErrUserNotFound) {
 		t.Fatalf("Exected user not found, got %v", err)
 	}
 }
 
 func TestPostgresAddUser(t *testing.T) {
-	err := godotenv.Load()
-	if err != nil {
-		t.Fatalf("Invalid load godotenv, err: %v", err)
-	}
-
-	stringConnecting := os.Getenv("DATABASE_URL")
-	db, err := sql.Open("pgx", stringConnecting)
-	if err != nil {
-		t.Fatalf("Invalid open sql, err: %v", err)
-	}
-	defer db.Close()
-
-	store := NewPostgresUserStore(db)
+	store := setupTestStore(t)
 	user, err := store.AddUser("Test", 25)
 	if err != nil {
 		t.Fatalf("AddUser() unexpected error: %v", err)
 	}
-	defer func() {
-		_, err := db.Exec(
-			"DELETE FROM users WHERE id = $1",
-			user.ID,
-		)
-		if err != nil {
-			t.Errorf("Invalid delete user, err: %v", err)
-		}
-	}()
+	defer deleteTestUser(t, store, user.ID)
 
 	if user.Name != "Test" {
 		t.Fatalf("Expected name Test, got %s", user.Name)
@@ -118,7 +111,7 @@ func TestPostgresAddUser(t *testing.T) {
 
 	var name string
 	var age int
-	err = db.QueryRow(
+	err = store.db.QueryRow(
 		"SELECT name, age FROM users WHERE id = $1",
 		user.ID,
 	).Scan(&name, &age)
@@ -132,24 +125,13 @@ func TestPostgresAddUser(t *testing.T) {
 }
 
 func TestPostgresAddUserInvalidData(t *testing.T) {
-	err := godotenv.Load()
-	if err != nil {
-		t.Fatalf("Invalid load godotenv, err: %v", err)
-	}
+	store := setupTestStore(t)
 
-	stringConnection := os.Getenv("DATABASE_URL")
-	db, err := sql.Open("pgx", stringConnection)
-	if err != nil {
-		t.Fatalf("Invalid open sql, err: %v", err)
-	}
-	defer db.Close()
-
-	store := NewPostgresUserStore(db)
-	_, err = store.AddUser("", 25)
+	_, err := store.AddUser("", 25)
 	if !errors.Is(err, ErrInvalidName) {
 		t.Errorf("expected ErrInvalidName, got %v", err)
 	}
-	_, err = store.AddUser("Alex", -25)
+	_, err = store.AddUser("Alex", 17)
 	if !errors.Is(err, ErrInvalidAge) {
 		t.Errorf("expected ErrInvalidAge, got %v", err)
 	}
@@ -160,37 +142,9 @@ func TestPostgresAddUserInvalidData(t *testing.T) {
 }
 
 func TestPostgresUpdateUser(t *testing.T) {
-	err := godotenv.Load()
-	if err != nil {
-		t.Fatalf("Invalid load godotenv, err: %v", err)
-	}
+	store := setupTestStore(t)
 
-	connectionString := os.Getenv("DATABASE_URL")
-	db, err := sql.Open("pgx", connectionString)
-	if err != nil {
-		t.Fatalf("Invalid open db, err: %v", err)
-	}
-	store := NewPostgresUserStore(db)
-	defer db.Close()
-
-	var id int
-	err = store.db.QueryRow(
-		"INSERT INTO users (name, age) VALUES ($1, $2) RETURNING id",
-		"Test",
-		25,
-	).Scan(&id)
-	if err != nil {
-		t.Fatalf("Invalid create test user, err: %v", err)
-	}
-	defer func() {
-		_, err := store.db.Exec(
-			"DELETE FROM users WHERE id = $1",
-			id,
-		)
-		if err != nil {
-			t.Errorf("Invalid delete user, err: %v", err)
-		}
-	}()
+	id := createTestUser(t, store, "Test", 25)
 
 	user, err := store.UpdateUser(id, "UpTest", 52)
 	if err != nil {
@@ -215,50 +169,28 @@ func TestPostgresUpdateUser(t *testing.T) {
 }
 
 func TestPostgresUpdateUserNotFound(t *testing.T) {
-	err := godotenv.Load()
-	if err != nil {
-		t.Fatalf("Invalid load godotenv, err: %v", err)
-	}
+	store := setupTestStore(t)
 
-	connectionString := os.Getenv("DATABASE_URL")
-	db, err := sql.Open("pgx", connectionString)
-	if err != nil {
-		t.Fatalf("Invalid open sql, err: %v", err)
-	}
-	defer db.Close()
-	store := NewPostgresUserStore(db)
-
-	_, err = store.UpdateUser(-1, "test", 25)
+	_, err := store.UpdateUser(-1, "test", 25)
 	if !errors.Is(err, ErrUserNotFound) {
 		t.Fatalf("err: %v", err)
 	}
 }
 
 func TestPostgresUpdateUserIncorrectData(t *testing.T) {
-	err := godotenv.Load()
-	if err != nil {
-		t.Fatalf("Invalid")
-	}
-
-	connectionString := os.Getenv("DATABASE_URL")
-	db, err := sql.Open("pgx", connectionString)
-	if err != nil {
-		t.Fatalf("Invalid open sql, err: %v", err)
-	}
-	store := NewPostgresUserStore(db)
-	defer db.Close()
-
-	_, err = store.UpdateUser(1, "", 25)
+	store := setupTestStore(t)
+	id := createTestUser(t, store, "Test", 25)
+	_, err := store.UpdateUser(id, "", 25)
 	if !errors.Is(err, ErrInvalidName) {
 		t.Errorf("Unforeseen error: %v", err)
 	}
 
-	_, err = store.UpdateUser(1, "Test", 17)
+	_, err = store.UpdateUser(id, "Test", 17)
 	if !errors.Is(err, ErrInvalidAge) {
 		t.Errorf("Unforeseen error: %v", err)
 	}
 
-	_, err = store.UpdateUser(1, "Test", 107)
+	_, err = store.UpdateUser(id, "Test", 101)
 	if !errors.Is(err, ErrInvalidAge) {
 		t.Errorf("Unforeseen error: %v", err)
 	}
