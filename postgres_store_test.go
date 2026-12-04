@@ -158,3 +158,108 @@ func TestPostgresAddUserInvalidData(t *testing.T) {
 		t.Errorf("expected ErrInvalidAge, got %v", err)
 	}
 }
+
+func TestPostgresUpdateUser(t *testing.T) {
+	err := godotenv.Load()
+	if err != nil {
+		t.Fatalf("Invalid load godotenv, err: %v", err)
+	}
+
+	connectionString := os.Getenv("DATABASE_URL")
+	db, err := sql.Open("pgx", connectionString)
+	if err != nil {
+		t.Fatalf("Invalid open db, err: %v", err)
+	}
+	store := NewPostgresUserStore(db)
+	defer db.Close()
+
+	var id int
+	err = store.db.QueryRow(
+		"INSERT INTO users (name, age) VALUES ($1, $2) RETURNING id",
+		"Test",
+		25,
+	).Scan(&id)
+	if err != nil {
+		t.Fatalf("Invalid create test user, err: %v", err)
+	}
+	defer func() {
+		_, err := store.db.Exec(
+			"DELETE FROM users WHERE id = $1",
+			id,
+		)
+		if err != nil {
+			t.Errorf("Invalid delete user, err: %v", err)
+		}
+	}()
+
+	user, err := store.UpdateUser(id, "UpTest", 52)
+	if err != nil {
+		t.Fatalf("Invalid update, err: %v", err)
+	}
+
+	var selectUser User
+	err = store.db.QueryRow(
+		"SELECT id, name, age FROM users WHERE id = $1",
+		id,
+	).Scan(&selectUser.ID, &selectUser.Name, &selectUser.Age)
+	if err != nil {
+		t.Fatalf("Invalid select user, err: %v", err)
+	}
+
+	if selectUser.ID != id || selectUser.Name != "UpTest" || selectUser.Age != 52 {
+		t.Fatalf("database: expected id %d, name Uptest, age 52, got %d, %s, %d", id, selectUser.ID, selectUser.Name, selectUser.Age)
+	}
+	if user.ID != id || user.Name != "UpTest" || user.Age != 52 {
+		t.Fatalf("UpdateUser: expected id %d, name Uptest, age 52, got %d, %s, %d", id, user.ID, user.Name, user.Age)
+	}
+}
+
+func TestPostgresUpdateUserNotFound(t *testing.T) {
+	err := godotenv.Load()
+	if err != nil {
+		t.Fatalf("Invalid load godotenv, err: %v", err)
+	}
+
+	connectionString := os.Getenv("DATABASE_URL")
+	db, err := sql.Open("pgx", connectionString)
+	if err != nil {
+		t.Fatalf("Invalid open sql, err: %v", err)
+	}
+	defer db.Close()
+	store := NewPostgresUserStore(db)
+
+	_, err = store.UpdateUser(-1, "test", 25)
+	if !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("err: %v", err)
+	}
+}
+
+func TestPostgresUpdateUserIncorrectData(t *testing.T) {
+	err := godotenv.Load()
+	if err != nil {
+		t.Fatalf("Invalid")
+	}
+
+	connectionString := os.Getenv("DATABASE_URL")
+	db, err := sql.Open("pgx", connectionString)
+	if err != nil {
+		t.Fatalf("Invalid open sql, err: %v", err)
+	}
+	store := NewPostgresUserStore(db)
+	defer db.Close()
+
+	_, err = store.UpdateUser(1, "", 25)
+	if !errors.Is(err, ErrInvalidName) {
+		t.Errorf("Unforeseen error: %v", err)
+	}
+
+	_, err = store.UpdateUser(1, "Test", 17)
+	if !errors.Is(err, ErrInvalidAge) {
+		t.Errorf("Unforeseen error: %v", err)
+	}
+
+	_, err = store.UpdateUser(1, "Test", 107)
+	if !errors.Is(err, ErrInvalidAge) {
+		t.Errorf("Unforeseen error: %v", err)
+	}
+}
